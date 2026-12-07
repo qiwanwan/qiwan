@@ -1,0 +1,757 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>气象站实时数据面板</title>
+<!-- MQTT.js：浏览器端 MQTT 客户端（本地引用，不依赖 CDN） -->
+<script src="./lib/mqtt.min.js"></script>
+<!-- Chart.js：趋势图表（本地引用，不依赖 CDN） -->
+<script src="./lib/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0b1220;
+    --bg2: #101a2e;
+    --card: rgba(255, 255, 255, 0.05);
+    --card-border: rgba(255, 255, 255, 0.09);
+    --text: #e6edf7;
+    --text-dim: #8fa3bf;
+    --accent: #38bdf8;
+    --green: #34d399;
+    --yellow: #fbbf24;
+    --red: #f87171;
+    --temp: #fb7185;
+    --hum: #38bdf8;
+    --wind: #34d399;
+    --dir: #a78bfa;
+    --press: #c084fc;
+    --rain: #60a5fa;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    background: radial-gradient(1200px 600px at 80% -10%, #1b2b4a 0%, var(--bg) 55%), var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 20px;
+  }
+  .wrap { max-width: 1280px; margin: 0 auto; }
+
+  /* ---------- 顶部栏 ---------- */
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+    margin-bottom: 20px;
+  }
+  header h1 {
+    font-size: 22px; font-weight: 600; letter-spacing: 1px;
+    background: linear-gradient(90deg, #7dd3fc, #a78bfa);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  header .sub { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+  .status {
+    margin-left: auto; display: flex; align-items: center; gap: 8px;
+    background: var(--card); border: 1px solid var(--card-border);
+    padding: 8px 14px; border-radius: 999px; font-size: 13px;
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--text-dim); }
+  .dot.on  { background: var(--green); box-shadow: 0 0 10px var(--green); }
+  .dot.busy{ background: var(--yellow); box-shadow: 0 0 10px var(--yellow); }
+  .dot.off { background: var(--red);    box-shadow: 0 0 10px var(--red); }
+  .meta { font-size: 12px; color: var(--text-dim); display: flex; gap: 16px; flex-wrap: wrap; }
+
+  /* ---------- 指标卡片 ---------- */
+  .grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 14px; margin-bottom: 20px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--card-border);
+    border-radius: 14px; padding: 16px 18px; backdrop-filter: blur(6px);
+    position: relative; overflow: hidden;
+  }
+  .card::before {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 3px;
+    background: var(--c, var(--accent)); opacity: .85;
+  }
+  .card .label { font-size: 13px; color: var(--text-dim); display: flex; align-items: center; gap: 6px; }
+  .card .label .ico { font-size: 15px; }
+  .card .value {
+    font-size: 34px; font-weight: 700; margin: 8px 0 2px;
+    font-variant-numeric: tabular-nums; letter-spacing: .5px;
+  }
+  .card .value small { font-size: 14px; font-weight: 400; color: var(--text-dim); margin-left: 4px; }
+  .card .extra { font-size: 12px; color: var(--text-dim); min-height: 16px; }
+  .card .value.na { color: var(--text-dim); font-weight: 400; font-size: 28px; }
+
+  /* ---------- 风向罗盘 ---------- */
+  .compass-card { display: flex; align-items: center; gap: 18px; }
+  .compass {
+    width: 96px; height: 96px; border-radius: 50%; position: relative; flex: none;
+    background: radial-gradient(circle at 35% 30%, #1e2b45, #0f1828 70%);
+    border: 2px solid rgba(255,255,255,.14);
+    box-shadow: inset 0 0 20px rgba(0,0,0,.5), 0 0 0 4px rgba(255,255,255,.03);
+  }
+  .compass .tick { position: absolute; left: 50%; top: 50%; width: 1px; height: 5px; background: rgba(255,255,255,.35); transform-origin: 50% 0; }
+  .compass .tick.major { height: 8px; width: 2px; background: rgba(255,255,255,.6); }
+  .compass .nsew { position: absolute; font-size: 10px; color: rgba(255,255,255,.55); }
+  .compass .nsew.n { top: 3px; left: 50%; transform: translateX(-50%); color: var(--red); font-weight: 700; }
+  .compass .nsew.s { bottom: 3px; left: 50%; transform: translateX(-50%); }
+  .compass .nsew.e { right: 5px; top: 50%; transform: translateY(-50%); }
+  .compass .nsew.w { left: 5px; top: 50%; transform: translateY(-50%); }
+  .compass .arrow {
+    position: absolute; left: 50%; top: 50%; width: 0; height: 0;
+    transform-origin: 50% 12px;
+    transition: transform .6s cubic-bezier(.34,1.3,.4,1);
+  }
+  .compass .arrow .head {
+    position: absolute; left: -8px; top: -26px;
+    border-left: 8px solid transparent; border-right: 8px solid transparent;
+    border-bottom: 22px solid var(--dir);
+    filter: drop-shadow(0 0 6px rgba(167,139,250,.7));
+  }
+  .compass .hub { position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; transform: translate(-50%,-50%); border-radius: 50%; background: var(--text); }
+  .dir-info { display: flex; flex-direction: column; gap: 4px; }
+  .dir-info .dir-name { font-size: 20px; font-weight: 700; color: var(--dir); }
+  .dir-info .dir-deg { font-size: 14px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+
+  /* ---------- 图表 ---------- */
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 20px; }
+  .panel {
+    background: var(--card); border: 1px solid var(--card-border);
+    border-radius: 14px; padding: 16px; backdrop-filter: blur(6px);
+  }
+  .panel h3 { font-size: 14px; font-weight: 600; margin-bottom: 10px; color: var(--text); display:flex; align-items:center; gap:8px; }
+  .panel h3 .tag { font-size: 11px; color: var(--text-dim); font-weight: 400; }
+  .chart-box { position: relative; height: 230px; }
+
+  /* ---------- 底部两栏 ---------- */
+  .bottom { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid rgba(255,255,255,.06); white-space: nowrap; }
+  th { color: var(--text-dim); font-weight: 500; position: sticky; top: 0; background: #0d1526; }
+  td { font-variant-numeric: tabular-nums; }
+  .table-scroll { overflow: auto; max-height: 260px; }
+  .empty { color: var(--text-dim); font-size: 13px; padding: 20px; text-align: center; }
+
+  pre {
+    background: #0a0f1c; border: 1px solid var(--card-border); border-radius: 10px;
+    padding: 12px; font-size: 12px; line-height: 1.6; overflow: auto; max-height: 230px;
+    font-family: "JetBrains Mono", Consolas, monospace; color: #a5f3fc; white-space: pre-wrap; word-break: break-all;
+  }
+  .actions { display: flex; gap: 8px; margin-top: 10px; }
+  button {
+    background: rgba(56,189,248,.12); color: var(--accent); border: 1px solid rgba(56,189,248,.35);
+    padding: 7px 14px; border-radius: 8px; font-size: 12.5px; cursor: pointer; transition: .2s;
+  }
+  button:hover { background: rgba(56,189,248,.25); }
+  .btn-danger { background: rgba(248,113,113,.1); color: var(--red); border-color: rgba(248,113,113,.35); }
+  .btn-danger:hover { background: rgba(248,113,113,.22); }
+
+  /* ---------- 错误横幅 ---------- */
+  #errorBanner {
+    display: none; background: rgba(248,113,113,.1); border: 1px solid rgba(248,113,113,.45);
+    color: #fecaca; border-radius: 12px; padding: 12px 16px; margin-bottom: 16px;
+    font-size: 13px; line-height: 1.7;
+  }
+  #errorBanner .banner-head { font-weight: 700; color: var(--red); margin-bottom: 4px; }
+  #errorBanner code { background: rgba(0,0,0,.35); padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+  #errorBanner .actions { margin-top: 8px; }
+
+  @media (max-width: 900px) {
+    .charts, .bottom { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- 错误/诊断横幅 -->
+  <div id="errorBanner">
+    <div class="banner-head">⚠️ 连接出现问题</div>
+    <div id="errorBannerMsg"></div>
+    <div class="actions">
+      <button onclick="hideError();connect();">重试连接</button>
+    </div>
+  </div>
+
+  <header>
+    <div>
+      <h1>🌤 气象站实时数据面板</h1>
+      <div class="sub">Weather Station · MQTT 实时订阅</div>
+    </div>
+    <div class="status">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">正在连接…</span>
+    </div>
+  </header>
+
+  <div class="meta">
+    <span>Broker：<b id="metaBroker">broker.emqx.io:8084/8083 (WebSocket)</b></span>
+    <span>主题：<b id="metaTopic">weather_station_zp01/data</b></span>
+    <span>最后更新：<b id="lastUpdate">--</b></span>
+    <span>已收消息：<b id="msgCount">0</b></span>
+  </div>
+
+  <!-- 指标卡片 -->
+  <div class="grid">
+    <div class="card" style="--c:var(--temp)">
+      <div class="label"><span class="ico">🌡️</span>温度</div>
+      <div class="value na" id="val_temp">--</div>
+      <div class="extra" id="ext_temp">等待数据…</div>
+    </div>
+    <div class="card" style="--c:var(--hum)">
+      <div class="label"><span class="ico">💧</span>湿度</div>
+      <div class="value na" id="val_hum">--</div>
+      <div class="extra" id="ext_hum">等待数据…</div>
+    </div>
+    <div class="card" style="--c:var(--wind)">
+      <div class="label"><span class="ico">💨</span>风速</div>
+      <div class="value na" id="val_ws">--</div>
+      <div class="extra" id="ext_ws">等待数据…</div>
+    </div>
+    <div class="card compass-card" style="--c:var(--dir)">
+      <div class="label"><span class="ico">🧭</span>风向</div>
+      <div class="compass" id="compass">
+        <span class="nsew n">N</span><span class="nsew e">E</span>
+        <span class="nsew s">S</span><span class="nsew w">W</span>
+        <div class="arrow" id="windArrow"><div class="head"></div></div>
+        <div class="hub"></div>
+      </div>
+      <div class="dir-info">
+        <div class="dir-name" id="dirName">--</div>
+        <div class="dir-deg" id="dirDeg">等待数据…</div>
+      </div>
+    </div>
+    <div class="card" style="--c:var(--press)">
+      <div class="label"><span class="ico">🫧</span>气压</div>
+      <div class="value na" id="val_press">--</div>
+      <div class="extra" id="ext_press">等待数据…</div>
+    </div>
+    <div class="card" style="--c:var(--rain)">
+      <div class="label"><span class="ico">🌧️</span>降雨量</div>
+      <div class="value na" id="val_rain">--</div>
+      <div class="extra" id="ext_rain">等待数据…</div>
+    </div>
+    <div class="card" style="--c:#fbbf24">
+      <div class="label"><span class="ico">🌫️</span>PM2.5</div>
+      <div class="value na" id="val_pm25">--</div>
+      <div class="extra" id="ext_pm25">等待数据…</div>
+    </div>
+    <div class="card" style="--c:#f59e0b">
+      <div class="label"><span class="ico">🏭</span>PM10</div>
+      <div class="value na" id="val_pm10">--</div>
+      <div class="extra" id="ext_pm10">等待数据…</div>
+    </div>
+    <div class="card" style="--c:#fde047">
+      <div class="label"><span class="ico">☀️</span>光照</div>
+      <div class="value na" id="val_light">--</div>
+      <div class="extra" id="ext_light">等待数据…</div>
+    </div>
+  </div>
+
+  <!-- 图表 -->
+  <div class="charts">
+    <div class="panel">
+      <h3>温度 / 湿度 趋势 <span class="tag">最近 200 条</span></h3>
+      <div class="chart-box"><canvas id="chartTH"></canvas></div>
+    </div>
+    <div class="panel">
+      <h3>风速 / 阵风 趋势 <span class="tag">最近 200 条</span></h3>
+      <div class="chart-box"><canvas id="chartWind"></canvas></div>
+    </div>
+    <div class="panel" style="grid-column: 1 / -1;">
+      <h3>PM2.5 / PM10 趋势 <span class="tag">最近 200 条 · 单位 µg/m³</span></h3>
+      <div class="chart-box"><canvas id="chartPM"></canvas></div>
+    </div>
+  </div>
+
+  <!-- 底部：历史记录 + 原始报文 -->
+  <div class="bottom">
+    <div class="panel">
+      <h3>📋 最近记录</h3>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>时间</th><th>温度</th><th>湿度</th><th>风速</th>
+              <th>风向</th><th>阵风</th><th>气压</th><th>降雨</th><th>PM2.5</th><th>PM10</th>
+            </tr>
+          </thead>
+          <tbody id="historyBody">
+            <tr><td colspan="10"><div class="empty">暂无数据，等待 MQTT 消息…</div></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="actions">
+        <button onclick="clearHistory()">清空历史</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>📦 原始报文 (JSON)</h3>
+      <pre id="rawPayload">等待数据…</pre>
+      <div class="actions">
+        <button onclick="copyPayload()">复制报文</button>
+        <button class="btn-danger" onclick="location.reload()">重新连接</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+"use strict";
+
+/* ============================================================
+ *  连接配置（按需修改）
+ * ============================================================ */
+const MQTT_BROKER_WS  = "ws://broker.emqx.io:8083/mqtt";   // WebSocket（明文）
+const MQTT_BROKER_WSS = "wss://broker.emqx.io:8084/mqtt";  // WebSocket（TLS）
+const MQTT_TOPIC      = "weather_station_zp01/data";
+const CLIENT_ID_PREFIX = "weather_station_zp01_web_";       // 网页客户端 ID 前缀
+
+const MAX_POINTS  = 200;   // 图表最多保留的数据点数
+const MAX_ROWS    = 50;    // 历史表格最多行数
+
+/* ============================================================
+ *  字段别名映射：兼容不同命名的 JSON 报文
+ *  例如 {"temperature":25.6} 或 {"temp":25.6} 都能识别
+ * ============================================================ */
+const FIELD_ALIASES = {
+  temperature:   ["temperature", "temp", "temp_c", "tmp", "t", "air_temp", "ta"],
+  humidity:      ["humidity", "hum", "humi", "humid", "rh", "h"],
+  wind_speed:    ["wind_speed", "ws", "wspeed", "windspeed", "speed", "wind", "wind_speed_ms"],
+  wind_direction:["wind_direction", "wd", "winddir", "wind_dir", "direction", "dir", "deg", "wind_direction_deg", "wd_deg"],
+  wind_gust:     ["wind_gust", "gust", "gust_speed", "max_wind_speed", "wg"],
+  pressure:      ["pressure", "press", "baro", "bar", "pressure_hpa", "hpa", "p"],
+  rainfall:      ["rain", "rainfall", "rain_mm", "precipitation", "precip", "rf"],
+  uv:            ["uv", "uv_index"],
+  solar:         ["solar", "solar_radiation", "irradiance", "light", "lux"],
+  pm25:          ["pm25", "pm2_5", "pm_2_5", "pm2.5", "pm2_5_value"],
+  pm10:          ["pm10", "pm_10"],
+  battery:       ["battery", "batt", "voltage", "v"],
+  timestamp:     ["timestamp", "ts", "time", "datetime", "date", "utc"],
+};
+
+/* 16 方位罗盘 */
+const COMPASS = [
+  ["北", 0], ["北东北", 22.5], ["东北", 45], ["东东北", 67.5],
+  ["东", 90], ["东东南", 112.5], ["东南", 135], ["南东南", 157.5],
+  ["南", 180], ["南西南", 202.5], ["西南", 225], ["西西南", 247.5],
+  ["西", 270], ["西西北", 292.5], ["西北", 315], ["北西北", 337.5],
+];
+const COMPASS_EN = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
+const CH_TO_DEG = { "北":0, "东":90, "南":180, "西":270, "东北":45, "东南":135, "西南":225, "西北":315 };
+
+/* ============================================================
+ *  状态元素
+ * ============================================================ */
+const $ = id => document.getElementById(id);
+const statusDot = $("statusDot"), statusText = $("statusText");
+
+function setStatus(state, text) {
+  statusDot.className = "dot " + state;
+  statusText.textContent = text;
+}
+
+/* ============================================================
+ *  数值解析工具
+ * ============================================================ */
+function toNumber(v) {
+  if (v === null || v === undefined || v === "") return NaN;
+  if (typeof v === "number") return isFinite(v) ? v : NaN;
+  const n = parseFloat(String(v).replace(/[^\d.\-]/g, ""));
+  return isFinite(n) ? n : NaN;
+}
+
+/* 从（可能嵌套一层）的对象里取指定别名字段的值 */
+function pickValue(obj, aliases) {
+  for (const a of aliases) {
+    if (obj[a] !== undefined && obj[a] !== null && obj[a] !== "") return obj[a];
+  }
+  return undefined;
+}
+
+/* 风向 → 角度。支持数字（度）、英文缩写（N/NE…）、中文（东南…） */
+function windDirToDeg(v) {
+  if (typeof v === "string") {
+    const s = v.trim().toUpperCase();
+    const enIdx = COMPASS_EN.indexOf(s);
+    if (enIdx >= 0) return enIdx * 22.5;
+    for (const key of Object.keys(CH_TO_DEG)) {
+      if (s.includes(key)) return CH_TO_DEG[key];
+    }
+  }
+  const n = toNumber(v);
+  if (!isNaN(n)) return ((n % 360) + 360) % 360;
+  return NaN;
+}
+
+function degToCompass(deg) {
+  if (isNaN(deg)) return "--";
+  const i = Math.round(deg / 22.5) % 16;
+  return COMPASS[i][0];
+}
+
+function fmt(v, digits = 1) {
+  if (v === null || v === undefined || isNaN(v)) return null;
+  return Number(v).toFixed(digits);
+}
+
+function nowTime() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/* ============================================================
+ *  错误横幅
+ * ============================================================ */
+function showError(msg) {
+  $("errorBannerMsg").innerHTML = msg;
+  $("errorBanner").style.display = "block";
+}
+function hideError() {
+  $("errorBanner").style.display = "none";
+}
+/* 捕获脚本加载失败（比如本地 lib 文件缺失） */
+window.addEventListener("error", e => {
+  if (e.target && e.target.tagName === "SCRIPT") {
+    showError(`脚本加载失败：<code>${e.target.src || "(内联脚本)"}</code><br>` +
+      `请确认 <code>lib/mqtt.min.js</code> 和 <code>lib/chart.umd.min.js</code> 与网页放在同一目录的 lib 文件夹内，然后刷新页面。`);
+  }
+}, true);
+
+/* ============================================================
+ *  MQTT 连接（WSS 优先，失败自动切换到 WS，带错误诊断）
+ * ============================================================ */
+let client = null;
+let msgCount = 0;
+let urlIdx = 0;
+let failCount = 0;
+let everConnected = false;
+
+const CONNECT_URLS = [MQTT_BROKER_WSS, MQTT_BROKER_WS];
+
+function shortUrl(u) { return u.replace(/^wss?:\/\//, ""); }
+
+function connect() {
+  /* 库加载检查 */
+  if (typeof mqtt === "undefined") {
+    setStatus("off", "MQTT 库未加载");
+    showError(`MQTT 库未加载。请确认 <code>lib/mqtt.min.js</code> 存在且与网页在同一目录，然后刷新页面。`);
+    return;
+  }
+  if (typeof Chart === "undefined") {
+    showError(`Chart.js 未加载（<code>lib/chart.umd.min.js</code>），图表将不可用，但数据接收不受影响。`);
+  }
+
+  const url = CONNECT_URLS[urlIdx % CONNECT_URLS.length];
+  setStatus("busy", "正在连接 " + shortUrl(url));
+
+  const clientId = CLIENT_ID_PREFIX + Math.random().toString(16).slice(2, 10);
+  client = mqtt.connect(url, {
+    clientId,
+    clean: true,
+    connectTimeout: 8000,
+    reconnectPeriod: 3000,   // 连接成功后的断线自动重连
+    keepalive: 30,
+  });
+
+  client.on("connect", () => {
+    everConnected = true;
+    failCount = 0;
+    hideError();
+    setStatus("on", "已连接 · 订阅中…");
+    client.subscribe(MQTT_TOPIC, { qos: 0 }, err => {
+      setStatus(err ? "off" : "on", err ? "订阅失败" : "已连接 · 实时接收中");
+      if (err) {
+        console.error("订阅失败:", err);
+        showError(`订阅主题失败：<code>${MQTT_TOPIC}</code><br>${err.message}`);
+      }
+    });
+  });
+
+  client.on("reconnect", () => {
+    if (everConnected) setStatus("busy", "断线重连中…");
+  });
+
+  client.on("offline", () => setStatus("off", "已离线"));
+
+  client.on("error", err => {
+    console.error("MQTT 连接错误:", err);
+    failCount++;
+    setStatus("off", `${shortUrl(url)} 连接失败`);
+    showError(
+      `无法连接 <code>${shortUrl(url)}</code>（${err.code || err.message || "未知错误"}）` +
+      `，将自动切换地址重试。<br>` +
+      `请检查：① 网络是否能访问 <code>broker.emqx.io</code> 的 8083/8084 端口（公司/校园网或运营商可能拦截）；` +
+      `② 浏览器是否有代理设置。`
+    );
+    client.end(true);        // 终止本次尝试，mqtt.js 的自动重连也随之停止
+    urlIdx++;                // 切换下一个地址（WSS ↔ WS 轮流尝试）
+    setTimeout(connect, failCount > 6 ? 8000 : 2000);
+  });
+
+  client.on("message", (topic, payload) => {
+    if (topic !== MQTT_TOPIC) return;
+    const text = new TextDecoder().decode(payload);
+    handleMessage(text);
+  });
+}
+
+/* ============================================================
+ *  数据处理
+ * ============================================================ */
+const latest = {};          // 最新一帧的标准化数据
+const series = {            // 图表数据缓冲
+  time: [], temp: [], hum: [], ws: [], gust: [], wd: [], pm25: [], pm10: [],
+};
+const history = [];         // 历史行
+let lastTs = 0;
+
+function handleMessage(text) {
+  msgCount++;
+  $("msgCount").textContent = msgCount;
+
+  let obj;
+  try {
+    obj = JSON.parse(text);
+    // 兼容 {data:{...}} 之类包一层的情况
+    if (obj && typeof obj === "object" && !Array.isArray(obj) &&
+        obj.data && typeof obj.data === "object") obj = obj.data;
+  } catch (e) {
+    // 非 JSON：只展示原始文本
+    $("rawPayload").textContent = text;
+    $("lastUpdate").textContent = nowTime();
+    return;
+  }
+  if (!obj || typeof obj !== "object") return;
+
+  // 展示原始报文
+  $("rawPayload").textContent = JSON.stringify(obj, null, 2);
+
+  /* ---- 提取各指标 ---- */
+  const t = pickValue(obj, FIELD_ALIASES.temperature);
+  const h = pickValue(obj, FIELD_ALIASES.humidity);
+  const ws = pickValue(obj, FIELD_ALIASES.wind_speed);
+  const wdRaw = pickValue(obj, FIELD_ALIASES.wind_direction);
+  const gust = pickValue(obj, FIELD_ALIASES.wind_gust);
+  const press = pickValue(obj, FIELD_ALIASES.pressure);
+  const rain = pickValue(obj, FIELD_ALIASES.rainfall);
+  const uv = pickValue(obj, FIELD_ALIASES.uv);
+  const solar = pickValue(obj, FIELD_ALIASES.solar);
+  const batt = pickValue(obj, FIELD_ALIASES.battery);
+  const pm25Raw = pickValue(obj, FIELD_ALIASES.pm25);
+  const pm10Raw = pickValue(obj, FIELD_ALIASES.pm10);
+  const tsRaw = pickValue(obj, FIELD_ALIASES.timestamp);
+
+  const temp = toNumber(t);
+  const hum = toNumber(h);
+  const wsN = toNumber(ws);
+  const wdDeg = windDirToDeg(wdRaw);
+  const gustN = toNumber(gust);
+  const pressN = toNumber(press);
+  const rainN = toNumber(rain);
+  const pm25N = toNumber(pm25Raw);
+  const pm10N = toNumber(pm10Raw);
+  const lightN = toNumber(solar);
+
+  latest.temp = temp; latest.hum = hum; latest.ws = wsN; latest.wd = wdDeg;
+  latest.gust = gustN; latest.press = pressN; latest.rain = rainN;
+
+  /* ---- 更新卡片 ---- */
+  const now = new Date();
+  $("lastUpdate").textContent = nowTime();
+
+  setCard("val_temp",  "ext_temp",  temp,  "°C",  seriesStat(series.temp, "°C"));
+  setCard("val_hum",   "ext_hum",   hum,   "%",   seriesStat(series.hum, "%"));
+  setCard("val_ws",    "ext_ws",    wsN,   "m/s", seriesStat(series.ws, "m/s"));
+  setCard("val_press", "ext_press", pressN, "hPa", "当前 " + fmt(pressN) + " hPa");
+  setCard("val_rain",  "ext_rain",  rainN, "mm",  "当前 " + fmt(rainN, 1) + " mm");
+  setCard("val_pm25",  "ext_pm25",  pm25N, "µg/m³", seriesStat(series.pm25, "µg/m³"));
+  setCard("val_pm10",  "ext_pm10",  pm10N, "µg/m³", seriesStat(series.pm10, "µg/m³"));
+  setCard("val_light", "ext_light", lightN, "lx",  "当前 " + fmt(lightN, 0) + " lx");
+
+  /* ---- 风向罗盘 ---- */
+  if (!isNaN(wdDeg)) {
+    $("dirName").textContent = degToCompass(wdDeg);
+    $("dirDeg").textContent = `${Math.round(wdDeg)}°`;
+    $("windArrow").style.transform = `rotate(${wdDeg}deg)`;
+  }
+
+  /* ---- 图表数据 ---- */
+  const timeLabel = now.toTimeString().slice(0, 8);
+  series.time.push(timeLabel);
+  series.temp.push(isNaN(temp) ? null : temp);
+  series.hum.push(isNaN(hum) ? null : hum);
+  series.ws.push(isNaN(wsN) ? null : wsN);
+  series.gust.push(isNaN(gustN) ? null : gustN);
+  series.wd.push(isNaN(wdDeg) ? null : wdDeg);
+  series.pm25.push(isNaN(pm25N) ? null : pm25N);
+  series.pm10.push(isNaN(pm10N) ? null : pm10N);
+  if (series.time.length > MAX_POINTS) {
+    series.time.shift(); series.temp.shift(); series.hum.shift();
+    series.ws.shift(); series.gust.shift(); series.wd.shift();
+    series.pm25.shift(); series.pm10.shift();
+  }
+  updateCharts();
+
+  /* ---- 历史表格 ---- */
+  history.unshift({
+    time: timeLabel,
+    temp: temp, hum: hum, ws: wsN, wd: wdDeg,
+    gust: gustN, press: pressN, rain: rainN, pm25: pm25N, pm10: pm10N,
+  });
+  if (history.length > MAX_ROWS) history.pop();
+  renderHistory();
+}
+
+/* 卡片值 + 附加统计 */
+function setCard(valId, extId, v, unit, stat) {
+  const el = $(valId);
+  if (v === null || v === undefined || isNaN(v)) {
+    el.textContent = "--";
+    el.classList.add("na");
+    $(extId).textContent = "该字段暂未上报";
+  } else {
+    el.innerHTML = `${fmt(v)}<small>${unit}</small>`;
+    el.classList.remove("na");
+    $(extId).textContent = stat;
+  }
+}
+
+/* 在序列里统计 峰值/谷值 */
+function seriesStat(arr, unit) {
+  const vals = arr.filter(v => v !== null && v !== undefined && !isNaN(v));
+  if (!vals.length) return "";
+  const max = Math.max(...vals), min = Math.min(...vals);
+  return `峰值 ${fmt(max)} ${unit} · 谷值 ${fmt(min)} ${unit}`;
+}
+
+function renderHistory() {
+  const tb = $("historyBody");
+  if (!history.length) {
+    tb.innerHTML = '<tr><td colspan="10"><div class="empty">暂无数据，等待 MQTT 消息…</div></td></tr>';
+    return;
+  }
+  tb.innerHTML = history.map(r => `
+    <tr>
+      <td>${r.time}</td>
+      <td>${fmt(r.temp, 1) ?? "--"}°C</td>
+      <td>${fmt(r.hum, 0) ?? "--"}%</td>
+      <td>${fmt(r.ws, 1) ?? "--"} m/s</td>
+      <td>${isNaN(r.wd) ? "--" : degToCompass(r.wd) + " " + Math.round(r.wd) + "°"}</td>
+      <td>${fmt(r.gust, 1) ?? "--"} m/s</td>
+      <td>${fmt(r.press, 1) ?? "--"} hPa</td>
+      <td>${fmt(r.rain, 1) ?? "--"} mm</td>
+      <td>${fmt(r.pm25, 0) ?? "--"} µg/m³</td>
+      <td>${fmt(r.pm10, 0) ?? "--"} µg/m³</td>
+    </tr>`).join("");
+}
+
+/* ============================================================
+ *  图表
+ * ============================================================ */
+const chartTH = new Chart($("chartTH"), {
+  type: "line",
+  data: { labels: series.time, datasets: [
+    { label: "温度 (°C)", data: series.temp, borderColor: "#fb7185", backgroundColor: "rgba(251,113,133,.12)",
+      borderWidth: 2, tension: .35, pointRadius: 0, fill: true, yAxisID: "y" },
+    { label: "湿度 (%)", data: series.hum, borderColor: "#38bdf8", backgroundColor: "rgba(56,189,248,.1)",
+      borderWidth: 2, tension: .35, pointRadius: 0, fill: true, yAxisID: "y1" },
+  ]},
+  options: chartOpts([
+    { id: "y",  position: "left",  title: { display: true, text: "°C" }, grid: { color: "rgba(255,255,255,.06)" } },
+    { id: "y1", position: "right", title: { display: true, text: "%" },  grid: { drawOnChartArea: false } },
+  ]),
+});
+
+const chartWind = new Chart($("chartWind"), {
+  type: "line",
+  data: { labels: series.time, datasets: [
+    { label: "风速 (m/s)", data: series.ws, borderColor: "#34d399", backgroundColor: "rgba(52,211,153,.12)",
+      borderWidth: 2, tension: .35, pointRadius: 0, fill: true, yAxisID: "y" },
+    { label: "阵风 (m/s)", data: series.gust, borderColor: "#fbbf24", backgroundColor: "rgba(251,191,36,.08)",
+      borderWidth: 2, tension: .35, pointRadius: 0, fill: true, yAxisID: "y" },
+  ]},
+  options: chartOpts([
+    { id: "y", position: "left", title: { display: true, text: "m/s" }, grid: { color: "rgba(255,255,255,.06)" } },
+  ]),
+});
+
+const chartPM = new Chart($("chartPM"), {
+  type: "line",
+  data: { labels: series.time, datasets: [
+    { label: "PM2.5 (µg/m³)", data: series.pm25, borderColor: "#fbbf24", backgroundColor: "rgba(251,191,36,.12)",
+      borderWidth: 2, tension: .35, pointRadius: 0, fill: true, yAxisID: "y" },
+    { label: "PM10 (µg/m³)", data: series.pm10, borderColor: "#f59e0b", backgroundColor: "rgba(245,158,11,.1)",
+      borderWidth: 2, tension: .35, pointRadius: 0, fill: true, yAxisID: "y" },
+  ]},
+  options: chartOpts([
+    { id: "y", position: "left", title: { display: true, text: "µg/m³" }, grid: { color: "rgba(255,255,255,.06)" } },
+  ]),
+});
+
+function chartOpts(axes) {
+  return {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: { mode: "index", intersect: false },
+    plugins: {
+      legend: { labels: { color: "#8fa3bf", boxWidth: 10, boxHeight: 10, font: { size: 11 } } },
+      tooltip: { backgroundColor: "#101a2e", borderColor: "rgba(255,255,255,.15)", borderWidth: 1, titleColor: "#e6edf7", bodyColor: "#e6edf7" },
+    },
+    scales: {
+      x: { ticks: { color: "#8fa3bf", maxTicksLimit: 10, font: { size: 10 } }, grid: { color: "rgba(255,255,255,.05)" } },
+      ...Object.fromEntries(axes.map(a => [a.id, a])),
+    },
+  };
+}
+
+function updateCharts() {
+  chartTH.data.labels = series.time;
+  chartTH.data.datasets[0].data = series.temp;
+  chartTH.data.datasets[1].data = series.hum;
+  chartTH.update("none");
+
+  chartWind.data.labels = series.time;
+  chartWind.data.datasets[0].data = series.ws;
+  chartWind.data.datasets[1].data = series.gust;
+  chartWind.update("none");
+
+  chartPM.data.labels = series.time;
+  chartPM.data.datasets[0].data = series.pm25;
+  chartPM.data.datasets[1].data = series.pm10;
+  chartPM.update("none");
+}
+
+/* ============================================================
+ *  工具按钮
+ * ============================================================ */
+function clearHistory() {
+  history.length = 0;
+  renderHistory();
+}
+
+function copyPayload() {
+  const text = $("rawPayload").textContent;
+  if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+}
+
+/* ============================================================
+ *  罗盘刻度生成 + 启动
+ * ============================================================ */
+(function initCompass() {
+  const compass = $("compass");
+  for (let i = 0; i < 60; i++) {
+    const major = i % 15 === 0;
+    const tick = document.createElement("div");
+    tick.className = "tick" + (major ? " major" : "");
+    tick.style.transform = `translate(-50%,-50%) rotate(${i * 6}deg) translateY(-42px)`;
+    compass.appendChild(tick);
+  }
+})();
+
+connect();
+</script>
+</body>
+</html>
